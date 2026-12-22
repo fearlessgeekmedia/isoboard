@@ -140,6 +140,72 @@ export interface CurrentConditions {
   precipChance: number | null;
 }
 
+/** Parse an NWS ISO 8601 interval like "2026-12-22T15:00:00+00:00/PT9H" into ms bounds. */
+export function parseValidTime(validTime: string): { start: number; end: number } | null {
+  const slash = validTime.indexOf("/");
+  if (slash === -1) return null;
+  const startStr = validTime.slice(0, slash);
+  const span = validTime.slice(slash + 1);
+  const start = Date.parse(startStr);
+  if (!Number.isFinite(start) || !span) return null;
+  if (span.startsWith("P")) {
+    const match = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(span);
+    if (!match) return null;
+    const days = Number(match[1] ?? 0);
+    const hours = Number(match[2] ?? 0);
+    const minutes = Number(match[3] ?? 0);
+    const seconds = Number(match[4] ?? 0);
+    const durationMs = ((days * 24 + hours) * 60 + minutes) * 60 * 1000 + seconds * 1000;
+    if (durationMs <= 0) return null;
+    return { start, end: start + durationMs };
+  }
+  const end = Date.parse(span);
+  if (!Number.isFinite(end)) return null;
+  return { start, end };
+}
+
+/** Pick the gridpoint entry whose validTime interval covers now. */
+export function selectCurrentValue<T extends { validTime: string }>(values: T[], nowMs: number = Date.now()): T | undefined {
+  let latestBefore: T | undefined;
+  let latestBeforeStart = -Infinity;
+  let nextUpcoming: T | undefined;
+  let nextStart = Infinity;
+  for (const value of values) {
+    const span = parseValidTime(value.validTime);
+    if (!span) continue;
+    if (span.start <= nowMs && nowMs < span.end) return value;
+    if (span.start <= nowMs && span.start > latestBeforeStart) {
+      latestBefore = value;
+      latestBeforeStart = span.start;
+    }
+    if (span.start > nowMs && span.start < nextStart) {
+      nextUpcoming = value;
+      nextStart = span.start;
+    }
+  }
+  return latestBefore ?? nextUpcoming ?? values[0];
+}
+
+function capitalize(text: string): string {
+  return text ? text[0]!.toUpperCase() + text.slice(1) : text;
+}
+
+/** Turn a gridpoint weather value (array of coverage/weather/intensity records) into text. */
+export function formatGridWeather(value: unknown): string {
+  if (typeof value === "string") return value.trim() || "Clear";
+  const records = Array.isArray(value) ? value : value && typeof value === "object" ? [value] : [];
+  const parts: string[] = [];
+  for (const record of records) {
+    if (!record || typeof record !== "object") continue;
+    const rec = record as { weather?: unknown; intensity?: unknown };
+    const weather = typeof rec.weather === "string" ? rec.weather.trim() : "";
+    if (!weather) continue;
+    const intensity = typeof rec.intensity === "string" ? rec.intensity.trim() : "";
+    parts.push(intensity ? `${capitalize(intensity)} ${capitalize(weather)}` : capitalize(weather));
+  }
+  return parts.length > 0 ? parts.join(", ") : "Clear";
+}
+
 export async function fetchCurrentConditions(gridDataUrl: string | undefined, lat: number, lon: number): Promise<CurrentConditions> {
   if (!gridDataUrl || !gridDataUrl.trim()) {
     return {
@@ -159,36 +225,31 @@ export async function fetchCurrentConditions(gridDataUrl: string | undefined, la
   });
   const data = await response.json();
   const now = new Date();
-  const timeStr = now.toISOString().slice(0, 13);
+  const nowMs = now.getTime();
+  const props = data.properties ?? {};
 
-  const values = data.properties?.temperature?.values ?? [];
-  const reversed = [...values].reverse();
-  const tempEntry = reversed.find((v: { validTime: string }) => v.validTime.startsWith(timeStr)) ?? values.at(-1);
+  const tempEntry = selectCurrentValue<{ validTime: string; value: number | null }>(props.temperature?.values ?? [], nowMs);
   const tempC = tempEntry?.value ?? null;
   const tempF = tempC !== null && tempC !== undefined ? Math.round((tempC * 9) / 5 + 32) : null;
 
-  const windEntry = data.properties?.windSpeed?.values?.at(-1) as { value: number } | undefined;
+  const windEntry = selectCurrentValue<{ validTime: string; value: number | null }>(props.windSpeed?.values ?? [], nowMs);
   const windSpeedMs = windEntry?.value ?? null;
   const windSpeedMph =
     windSpeedMs !== null && windSpeedMs !== undefined ? Math.round(windSpeedMs * 2.237) : null;
 
-  const dirEntry = data.properties?.windDirection?.values?.at(-1) as { value: number } | undefined;
+  const dirEntry = selectCurrentValue<{ validTime: string; value: number | null }>(props.windDirection?.values ?? [], nowMs);
   const windDeg = dirEntry?.value ?? null;
 
-  const humidityEntry = data.properties?.relativeHumidity?.values?.at(-1) as { value: number } | undefined;
+  const humidityEntry = selectCurrentValue<{ validTime: string; value: number | null }>(props.relativeHumidity?.values ?? [], nowMs);
   const humidity = humidityEntry?.value ?? null;
 
-  const weatherValues = data.properties?.weather?.values ?? [];
+  const weatherEntry = selectCurrentValue<{ validTime: string; value: unknown }>(props.weather?.values ?? [], nowMs);
+  const weather = formatGridWeather(weatherEntry?.value);
+
   const utcHour = now.getUTCHours();
   const localHour = ((utcHour + Math.round(lon / 15)) % 24 + 24) % 24;
-  const localHourStr = String(localHour).padStart(2, "0");
-  const weatherEntry =
-    weatherValues.find((v: { validTime: string }) => v.validTime.includes(`T${localHourStr}:`)) ??
-    weatherValues.find((v: { validTime: string }) => v.validTime.startsWith(timeStr)) ??
-    weatherValues.at(-1);
-  const weather = weatherEntry?.weather ?? "Clear";
 
-  const precipEntry = data.properties?.probabilityOfPrecipitation?.values?.at(-1) as { value: number } | undefined;
+  const precipEntry = selectCurrentValue<{ validTime: string; value: number | null }>(props.probabilityOfPrecipitation?.values ?? [], nowMs);
   const precipChance = precipEntry?.value ?? null;
 
   return {

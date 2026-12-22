@@ -1,18 +1,23 @@
 {
   "name": "isoboard",
-  "version": "2.0.3,
+  "version": "2.0.4",
   "type": "module",
   "bin": {
-    "isoboard": "./src/main.tsx"
+    "isoboard": "./src/main.tsx",
+    "isoboardd": "./src/daemon.ts"
   },
   "scripts": {
     "start": "bun src/main.tsx",
-    "dev": "bun --watch src/main.tsx"
+    "dev": "bun --watch src/main.tsx",
+    "start:daemon": "bun src/daemon.ts",
+    "dev:daemon": "bun --watch src/daemon.ts",
+    "test": "bun test"
   },
   "dependencies": {
     "@opentui/core": "^0.4.5",
     "@opentui/core-linux-x64": "0.4.3",
     "@opentui/react": "^0.4.5",
+    "dbus-next": "^0.10.2",
     "jimp": "^1.6.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
